@@ -518,3 +518,51 @@ Zebra, que já entra pelo Google, deve reaproveitar o projeto que tem.
 
 O passo a passo do console está em [`docs/google.md`](google.md). Nada
 muda no código.
+
+## O teto diário tranca o código, não a pessoa, e a versão é a `v0.8.0` (27/11/2026)
+
+A revisão do Kotonazo de 27/11 mostrou o teto diário (30 tentativas de
+código por endereço em 24 horas) virando arma: quem sabe o e-mail de
+alguém pede códigos e chuta 31 vezes, e a dona fica 24 horas sem entrar por
+código. O limite por IP do lado do app não resolve: três IPs bastam.
+
+**As duas ideias do briefing foram recusadas, com a conta.** A biblioteca
+só distingue a dona de quem chuta por uma coisa: ler a caixa. Toda
+tentativa de código que pode dar certo serve também ao chute. Com 6
+tentativas por código e 3 envios a cada 15 minutos, sem teto são
+3 × 6 × 96 = 1.728 chutes por dia:
+
+| Desenho | Chutes úteis por dia | Chance de acerto em 30 dias |
+|---|---|---|
+| Teto de 30 trancando tudo (v0.7.0) | 30 | 1 − (1 − 10⁻⁶)^900 ≈ 0,09% |
+| Código pedido depois do teto com orçamento próprio | 1.728: quem chuta pede ele mesmo o código novo | 1 − (1 − 10⁻⁶)^51.840 ≈ 5,05% |
+| Teto contando só os errados, acerto sempre passa | 1.728: depois do teto cada chute ainda é um bilhete | ≈ 5,05% |
+| **Link no lugar do código depois do teto** | 30 em código; o link tem 256 bits | ≈ 0,09% |
+
+Contar só os errados parece limitar, mas quem chuta não sabe qual chute é o
+certo: se o certo nunca é barrado, o teto não barra nada.
+
+**O que entrou:**
+
+- `email.Config.LinkFallback` (desligado por padrão): passado o teto, o
+  `SendCode` emite e manda um link, com `Message.Fallback` verdadeiro, para
+  o texto dizer por quê. O link chega só à caixa da dona; se quem chuta
+  gastar os 3 envios da janela, cada pedido dele deposita um link válido na
+  caixa dela (um link não derruba o outro).
+- `email.AttemptCounter` (`CodeAttempts`), interface à parte: a `Store`
+  não muda, e uma Store de terceiros segue compilando. `New` recusa
+  `LinkFallback` com Store que não a implementa. Memória e `pgkatraca`
+  implementam. A contagem não fica na mesma transação do `Issue`: a corrida
+  no máximo emite um código já trancado, nunca abre brecha.
+- `email.ErrDailyLimit`, que embrulha `ErrTooManyAttempts`: o app pode
+  dizer "veja o link no seu e-mail", e quem testa `ErrTooManyAttempts`
+  continua funcionando. O `i18n` não ganhou texto: o de
+  `ErrTooManyAttempts` já cobre.
+- Nenhuma coluna nova, nenhuma migração: a soma usa `attempts`, e o link
+  usa `kind = 'link'`.
+
+**Desligado por padrão** porque um Mailer que só escreve o código mandaria
+um e-mail vazio; assim a versão é compatível de verdade, e o app liga
+quando tiver a rota do link. **A versão é a `v0.8.0`:** só acrescenta API.
+O Kotonazo só usa código hoje; a rota do link e a troca de versão são
+tarefa dele.

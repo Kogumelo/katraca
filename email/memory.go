@@ -76,13 +76,23 @@ func (m *Memory) AttemptCode(_ context.Context, email string, p Purpose, since t
 		return Issuance{}, 0, ErrNotFound
 	}
 	found.Attempts++
-	today := 0
+	return found.Issuance, m.codeAttempts(email, since), nil
+}
+
+func (m *Memory) CodeAttempts(_ context.Context, email string, since time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.codeAttempts(email, since), nil
+}
+
+func (m *Memory) codeAttempts(email string, since time.Time) int {
+	n := 0
 	for _, x := range m.issuances {
 		if x.Kind == Code && x.Email == email && x.Created.After(since) {
-			today += x.Attempts
+			n += x.Attempts
 		}
 	}
-	return found.Issuance, today, nil
+	return n
 }
 
 func (m *Memory) Consume(_ context.Context, id string) (bool, error) {

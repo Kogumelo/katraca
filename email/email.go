@@ -74,6 +74,10 @@ var ErrShortKey = fmt.Errorf("email: Config.Key needs %d bytes or more", MinKeyS
 // DailyLimitWindow is the window of Config.DailyLimit.
 const DailyLimitWindow = 24 * time.Hour
 
+// ErrDailyLimit is what VerifyCode returns past Config.DailyLimit. It wraps
+// katraca.ErrTooManyAttempts.
+var ErrDailyLimit = fmt.Errorf("email: daily code limit: %w", katraca.ErrTooManyAttempts)
+
 // Store persists issuances. Each method is atomic: that is what makes single
 // use and the limits hold with two requests at the same time.
 type Store interface {
@@ -101,6 +105,15 @@ type Store interface {
 	Consume(ctx context.Context, id string) (bool, error)
 }
 
+// AttemptCounter is what Config.LinkFallback needs from the Store, besides
+// Store itself.
+type AttemptCounter interface {
+	// CodeAttempts returns the total attempts of the codes for the email
+	// (any purpose, used or not) created after since: the same total that
+	// AttemptCode returns, without adding one.
+	CodeAttempts(ctx context.Context, email string, since time.Time) (int, error)
+}
+
 // Message is what the Mailer sends. Token is filled for Link, Code for
 // Code. The app builds the link URL (preferably with the token in the
 // fragment, "#", which never reaches any server) and the text.
@@ -111,6 +124,10 @@ type Message struct {
 	Token   string // base64url, 43 characters
 	Code    string // six digits
 	Expires time.Time
+	// Fallback marks a link sent in place of a code, because the address
+	// is past Config.DailyLimit (see Config.LinkFallback). The text should
+	// say so: the person asked for a code.
+	Fallback bool
 }
 
 // Mailer delivers the Message. It belongs to the app: SES, SMTP, whatever.
@@ -143,6 +160,13 @@ type Config struct {
 	// never end: about a 5% chance of a hit in a month. Past the limit, not
 	// even the right code is valid until the window moves on.
 	DailyLimit int // 30
+	// LinkFallback makes SendCode send a link instead of a code while the
+	// address is past DailyLimit (Message.Fallback is true). Without it,
+	// whoever knows the address spends the day's guesses and locks its owner
+	// out of codes for 24 hours. A link has 256 bits and needs no attempt
+	// limit, so the owner gets in and the guesser's odds do not change. The
+	// Mailer must handle links, and the Store must implement AttemptCounter.
+	LinkFallback bool
 	// Key of the app, required: 32 bytes or more from crypto/rand. It goes
 	// into the code hash, and without it whoever reads the database finds
 	// the live code by trying the million codes. It may be the same as the
@@ -168,6 +192,9 @@ func New(s Store, m Mailer, cfg Config) (*Prover, error) {
 	}
 	if len(cfg.Key) < MinKeySize {
 		return nil, ErrShortKey
+	}
+	if _, ok := s.(AttemptCounter); cfg.LinkFallback && !ok {
+		return nil, errors.New("email: Config.LinkFallback needs a Store that implements AttemptCounter")
 	}
 	if cfg.LinkTTL <= 0 {
 		cfg.LinkTTL = 15 * time.Minute
@@ -205,7 +232,8 @@ func (p *Prover) SendLink(ctx context.Context, address string, purpose Purpose) 
 }
 
 // SendCode issues a six-digit code and hands it to the Mailer. The previous
-// code for the same address and purpose stops being valid.
+// code for the same address and purpose stops being valid. With
+// Config.LinkFallback, past the daily limit it sends a link instead.
 func (p *Prover) SendCode(ctx context.Context, address string, purpose Purpose) error {
 	return p.send(ctx, address, purpose, Code)
 }
@@ -219,8 +247,19 @@ func (p *Prover) send(ctx context.Context, address string, purpose Purpose, kind
 		return err
 	}
 	now := p.cfg.Now()
+	m := Message{To: addr, Purpose: purpose}
+	if kind == Code && p.cfg.LinkFallback {
+		// Past the daily limit not even the right code is valid; a link is.
+		n, err := p.store.(AttemptCounter).CodeAttempts(ctx, addr, now.Add(-DailyLimitWindow))
+		if err != nil {
+			return err
+		}
+		if n >= p.cfg.DailyLimit {
+			kind, m.Fallback = Link, true
+		}
+	}
+	m.Kind = kind
 	e := Issuance{ID: newID(), Email: addr, Purpose: purpose, Kind: kind, Created: now}
-	m := Message{To: addr, Purpose: purpose, Kind: kind}
 	if kind == Link {
 		raw := make([]byte, 32)
 		rand.Read(raw)
@@ -291,7 +330,10 @@ func (p *Prover) VerifyCode(ctx context.Context, address, code string, purpose P
 	if e.Purpose != purpose || e.Kind != Code || e.Email != addr {
 		return katraca.Identity{}, katraca.ErrRejected
 	}
-	if e.Attempts > p.cfg.MaxAttempts || today > p.cfg.DailyLimit {
+	if today > p.cfg.DailyLimit {
+		return katraca.Identity{}, ErrDailyLimit
+	}
+	if e.Attempts > p.cfg.MaxAttempts {
 		return katraca.Identity{}, katraca.ErrTooManyAttempts
 	}
 	if !now.Before(e.Expires) {
