@@ -11,7 +11,7 @@ A Go library that **proves who a person is**, shared by Kogumelo's apps
 (Kotonazo, Zebra de Chapéu and the ones to come).
 
 ```sh
-go get github.com/Kogumelo/katraca@v0.8.0
+go get github.com/Kogumelo/katraca@v0.9.0
 ```
 
 Code, comments and error strings are in English. Messages for the person
@@ -125,6 +125,22 @@ another.
   sends a link instead (`Message.Fallback` is true): the owner gets in, the
   guesser's odds stay the same. Your Mailer must write links, and your
   Store must implement `email.AttemptCounter`.
+- Global limit (`Config.GlobalLimit` per `Config.GlobalWindow`, off by
+  default, since v0.9.0). The daily limit holds the guesses against one
+  address; a robot against 10,000 addresses gets 30 each and breaks into
+  about 9 accounts a month. The global limit adds up every address: past
+  it, codes are refused for everyone (`email.ErrGlobalLimit`, which wraps
+  `ErrTooManyAttempts`). **Suggested: 120 per hour**, or a few times your
+  legitimate peak hour; at most 120 × 720 × 10⁻⁶ ≈ 0.09 accounts a month.
+  **Turn on `LinkFallback` with it:** then `SendCode` sends links while the
+  limit holds and the owner gets in; without it, the attack locks everyone
+  out of codes. Your Store must implement `email.GlobalAttemptCounter`.
+- Observation hook (`Config.Observe`, since v0.9.0): called with an
+  `email.Event` when an address reaches the daily limit, when the global
+  limit is reached and when a fallback link is sent, once each, with the
+  normalized email. Plug in your alarm and metrics there. It runs inside
+  the request: do not block in it. The library logs nothing and calls no
+  one.
 - The `Store` only sees the hash: `sha256` of the token; for the code, an
   HMAC-SHA256 of `id:code` with the app key. The key does not live in the
   database, and whoever reads the database cannot find the code by trying
@@ -361,6 +377,11 @@ top of the database and driver it already uses:
   concurrency. `AttemptCode` also returns the address's total attempts in
   the last 24 hours, for the daily limit. For `LinkFallback`, also
   `email.AttemptCounter` (`CodeAttempts`: the same total, without adding).
+  For `GlobalLimit`, also `email.GlobalAttemptCounter`
+  (`AttemptCodeGlobal`, which adds and sums every address under one lock,
+  and `GlobalCodeAttempts`). `pgkatraca`'s schema has an index for that sum
+  (`katraca_proof_code_created`): apply the `CREATE INDEX IF NOT EXISTS`
+  if you copied an older schema.
 - `pgkatraca.Store.Purge` deletes expired proofs. Run it once a day with a
   cutoff 24 hours ago or earlier, or the daily limit forgets attempts that
   still count.

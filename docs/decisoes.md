@@ -566,3 +566,77 @@ um e-mail vazio; assim a versão é compatível de verdade, e o app liga
 quando tiver a rota do link. **A versão é a `v0.8.0`:** só acrescenta API.
 O Kotonazo só usa código hoje; a rota do link e a troca de versão são
 tarefa dele.
+
+## O teto global soma todos os endereços, e a versão é a `v0.9.0` (27/11/2026)
+
+O teto diário segura o chute contra **uma** conta (≈0,09% em 30 dias).
+Contra **muitas**, cada endereço tem os seus 30: um robô que ataca 10.000
+endereços faz 10.000 × 900 = 9 milhões de chutes por mês e invade, em
+média, 9 contas. A biblioteca olhava um e-mail por vez e não via isso.
+
+**A conta do teto global.** Com `GlobalLimit` tentativas por
+`GlobalWindow`, o ataque, no pior caso, leva todo o orçamento. A média de
+contas invadidas por mês fica em no máximo
+`GlobalLimit × (720 h / GlobalWindow) × 10⁻⁶`:
+
+| Configuração | Chutes por mês, no máximo | Contas invadidas por mês, no máximo |
+|---|---|---|
+| Só o teto diário, 10.000 endereços | 9.000.000 | ≈ 9 |
+| `GlobalLimit: 1000`, 1 hora | 720.000 | ≈ 0,72 |
+| **`GlobalLimit: 120`, 1 hora (sugerido)** | 86.400 | ≈ 0,09 (uma a cada ~12 meses) |
+
+Os 120 por hora deixam folga para um pico legítimo de ~40 entradas por
+código por hora, com margem de 3× (quem entra costuma gastar uma ou duas
+tentativas). Não conheço o tráfego do Kotonazo nem do Zebra: o README
+sugere 120 e diz para ficar umas vezes acima do pico legítimo; quem tem
+mais tráfego sobe o número, e a mesma conta mostra o preço.
+
+**O que entrou:**
+
+- `email.Config.GlobalLimit` (0, o padrão, desliga) e `GlobalWindow`
+  (1 hora; no máximo 24 horas, para a regra do `Purge` continuar valendo).
+  Passado o teto, o `VerifyCode` não compara o código e devolve
+  `email.ErrGlobalLimit`, que embrulha `ErrTooManyAttempts`. O `i18n` não
+  ganhou texto: o de `ErrTooManyAttempts` já cobre.
+- Com `LinkFallback`, o `SendCode` passado o teto global manda link, como
+  no diário. **O teto não vira arma:** o link de 256 bits não precisa de
+  teto, a dona entra. E o ataque se freia sozinho: sem código novo, os
+  códigos vivos morrem em 15 minutos, a janela anda e o robô volta a ter só
+  o orçamento do teto. **Sem `LinkFallback`, o teto global tranca o código
+  de todo mundo enquanto o ataque durar**, e o `SendCode` segue mandando
+  códigos que não valem. Por isso o README manda ligar os dois juntos.
+- `email.GlobalAttemptCounter`, interface à parte (como a
+  `AttemptCounter`): `AttemptCodeGlobal` faz o `AttemptCode` e devolve
+  também a soma de todos os endereços, sem nada entre somar e contar;
+  `GlobalCodeAttempts` lê a soma sem somar, para o `SendCode`. `New` recusa
+  `GlobalLimit` com Store que não a implementa. No `pgkatraca`, uma trava
+  global (`pg_advisory_xact_lock`) entra depois da trava por endereço, e só
+  para quem achou código vivo. **Escolhi a trava em vez de uma leitura
+  solta** porque o gancho promete "uma vez cada": com leitura solta, duas
+  tentativas simultâneas veem o mesmo total, e o alarme sai em dobro ou não
+  sai. O preço é pôr em fila os `VerifyCode` que têm código vivo, numa
+  transação de um `UPDATE` e duas somas pequenas.
+- `email.Config.Observe func(ctx, email.Event)`: chamado quando um endereço
+  atinge o `DailyLimit` (a última tentativa que ainda vale), quando o teto
+  global é atingido e quando um link de reserva sai (depois do `Mailer`
+  aceitar). O `Event` leva o e-mail normalizado, a finalidade, a contagem,
+  o teto e se foi o global. Uma vez por cruzamento: as somas sobem de um em
+  um sob a trava, e só uma tentativa vê cada teto. Síncrono; o app não deve
+  bloquear dentro dele. A biblioteca não escreve log nem chama a rede.
+- **Índice novo** no `schema.sql`: `katraca_proof_code_created`, em
+  `created_at`, com `attempts` incluído e só para `kind = 'code'`. O
+  `katraca_proof_email` começa pelo e-mail e não serve à soma global.
+  Medido no Postgres 17 com 100.000 provas em 24 horas (4.800 códigos na
+  última hora): sem o índice, leitura da tabela inteira, 1.235 páginas,
+  5,08 ms; com ele, só o índice (*Index Only Scan*, nenhuma ida à tabela),
+  21 páginas, 0,38 ms. Sem o índice, o custo cresceria com a tabela.
+- A janela conta pela criação do código, não pela hora da tentativa, como
+  no diário; a diferença fica limitada à validade do código (15 minutos).
+
+**O que ficou de fora:** limite por IP. A biblioteca não vê a requisição
+HTTP, e IP é dado pessoal que fica com o app. O app que quiser o IP no
+alarme tira do próprio `ctx`, que o `Observe` recebe.
+
+**A versão é a `v0.9.0`:** só acrescenta API, e tudo fica desligado sem
+configuração. Ligar o teto e o gancho no Kotonazo e no Zebra é tarefa de
+cada app.

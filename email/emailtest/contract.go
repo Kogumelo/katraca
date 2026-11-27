@@ -6,6 +6,7 @@ package emailtest
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"sync"
 	"testing"
 	"time"
@@ -444,6 +445,122 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 		_, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn)
 		if !errors.Is(err, email.ErrDailyLimit) || !errors.Is(err, katraca.ErrTooManyAttempts) {
 			t.Fatalf("want ErrDailyLimit wrapping ErrTooManyAttempts, got %v", err)
+		}
+	})
+
+	// The global limit adds up every address, and a database Store may
+	// hold other subtests' (and other runs') codes. These subtests move
+	// the clock to a random minute centuries ahead and use a one-minute
+	// window, so the sum sees only their own attempts.
+	global := func(t *testing.T, opts ...func(*email.Config)) (*email.Prover, *Inbox, *Clock) {
+		opts = append([]func(*email.Config){func(cfg *email.Config) {
+			cfg.GlobalLimit = 10
+			cfg.GlobalWindow = time.Minute
+		}}, opts...)
+		p, in, c := setup(t, opts...)
+		c.Advance(200*365*24*time.Hour + time.Duration(rand.Int64N(50*365*24*60))*time.Minute)
+		return p, in, c
+	}
+	// guess sends a code to a new address and spends n wrong guesses on it.
+	guess := func(t *testing.T, p *email.Prover, in *Inbox, addr string, n int) {
+		t.Helper()
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		wrong := "000000"
+		if in.Last(t).Code == wrong {
+			wrong = "111111"
+		}
+		for i := 0; i < n; i++ {
+			p.VerifyCode(ctx, addr, wrong, email.SignIn)
+		}
+	}
+
+	t.Run("global limit locks codes across addresses", func(t *testing.T) {
+		p, in, _ := global(t)
+		// Four addresses, three guesses each: each far below the daily
+		// limit, 12 in all, past the global limit of 10.
+		for i := 0; i < 4; i++ {
+			guess(t, p, in, address(t), 3)
+		}
+		addr := address(t)
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		m := in.Last(t)
+		if m.Kind != email.Code {
+			t.Fatalf("without LinkFallback SendCode sends a code: %+v", m)
+		}
+		_, err := p.VerifyCode(ctx, addr, m.Code, email.SignIn)
+		if !errors.Is(err, email.ErrGlobalLimit) || !errors.Is(err, katraca.ErrTooManyAttempts) {
+			t.Fatalf("right code past the global limit: want ErrGlobalLimit wrapping ErrTooManyAttempts, got %v", err)
+		}
+	})
+
+	t.Run("global limit does not lock the owner out", func(t *testing.T) {
+		p, in, _ := global(t, func(cfg *email.Config) { cfg.LinkFallback = true })
+		for i := 0; i < 4; i++ {
+			guess(t, p, in, address(t), 3)
+		}
+		addr := address(t)
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		m := in.Last(t)
+		if m.Kind != email.Link || !m.Fallback {
+			t.Fatalf("past the global limit SendCode should send a fallback link: %+v", m)
+		}
+		id, err := p.VerifyLink(ctx, m.Token, email.SignIn)
+		if err != nil {
+			t.Fatalf("the owner should sign in by the link: %v", err)
+		}
+		if !id.EmailVerified {
+			t.Fatal("the owner should get a verified email")
+		}
+	})
+
+	t.Run("observe reports each limit once, with the normalized email", func(t *testing.T) {
+		var mu sync.Mutex
+		var events []email.Event
+		p, in, _ := global(t, func(cfg *email.Config) {
+			cfg.DailyLimit = 5
+			cfg.LinkFallback = true
+			cfg.Observe = func(_ context.Context, e email.Event) {
+				mu.Lock()
+				events = append(events, e)
+				mu.Unlock()
+			}
+		})
+		a, b, d := " A."+address(t)+" ", "B."+address(t), "D."+address(t)
+		guess(t, p, in, a, 6)                        // daily limit reached on the 5th; 6 in all
+		guess(t, p, in, b, 4)                        // global limit reached on the 10th
+		p.VerifyCode(ctx, a, "000000", email.SignIn) // 11 in all
+		if err := p.SendCode(ctx, d, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		na, _ := katraca.NormalizeEmail(a)
+		nb, _ := katraca.NormalizeEmail(b)
+		nd, _ := katraca.NormalizeEmail(d)
+		want := []struct {
+			typ    email.EventType
+			email  string
+			limit  int
+			global bool
+		}{
+			{email.DailyLimitReached, na, 5, false},
+			{email.GlobalLimitReached, nb, 10, true},
+			{email.FallbackLinkSent, nd, 10, true},
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(events) != len(want) {
+			t.Fatalf("want %d events, got %d: %+v", len(want), len(events), events)
+		}
+		for i, w := range want {
+			e := events[i]
+			if e.Type != w.typ || e.Email != w.email || e.Limit != w.limit || e.Global != w.global || e.Purpose != email.SignIn {
+				t.Errorf("event %d: want %+v, got %+v", i, w, e)
+			}
 		}
 	})
 
