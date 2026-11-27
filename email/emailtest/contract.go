@@ -60,13 +60,17 @@ func (in *Inbox) Last(t testing.TB) email.Message {
 // may share the database between subtests: each one uses its own addresses.
 func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 	ctx := context.Background()
-	setup := func(t *testing.T) (*email.Prover, *Inbox, *Clock) {
+	setup := func(t *testing.T, opts ...func(*email.Config)) (*email.Prover, *Inbox, *Clock) {
 		// The clock starts from the real now, rounded: a database Store
 		// may stamp with its own clock, and the test should not fight
 		// that.
 		c := &Clock{t: time.Now().Truncate(time.Second)}
 		in := &Inbox{}
-		p, err := email.New(newStore(t), in, email.Config{Now: c.Now, Key: []byte("test key, never use in production")})
+		cfg := email.Config{Now: c.Now, Key: []byte("test key, never use in production")}
+		for _, o := range opts {
+			o(&cfg)
+		}
+		p, err := email.New(newStore(t), in, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,6 +373,77 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 		}
 		if _, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn); err != nil {
 			t.Fatalf("on the next day it should be valid: %v", err)
+		}
+	})
+
+	t.Run("daily limit does not lock the owner out", func(t *testing.T) {
+		p, in, c := setup(t, func(cfg *email.Config) { cfg.LinkFallback = true })
+		addr := address(t)
+		// Someone who knows the address spends the day's guesses: six
+		// codes, one every 16 minutes, 31 wrong guesses in all.
+		for i := 0; i < 6; i++ {
+			if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+				t.Fatal(err)
+			}
+			wrong := "000000"
+			if in.Last(t).Code == wrong {
+				wrong = "111111"
+			}
+			for j := 0; j < 6 && i*6+j < 31; j++ {
+				p.VerifyCode(ctx, addr, wrong, email.SignIn)
+			}
+			c.Advance(16 * time.Minute)
+		}
+		// The owner asks for a code and signs in with what reached the
+		// mailbox.
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		m := in.Last(t)
+		var id katraca.Identity
+		var err error
+		if m.Kind == email.Link {
+			if !m.Fallback {
+				t.Fatalf("link past the daily limit should say it is a fallback: %+v", m)
+			}
+			id, err = p.VerifyLink(ctx, m.Token, email.SignIn)
+		} else {
+			id, err = p.VerifyCode(ctx, addr, m.Code, email.SignIn)
+		}
+		if err != nil {
+			t.Fatalf("the owner should sign in after 31 wrong guesses: %v", err)
+		}
+		if !id.EmailVerified {
+			t.Fatal("the owner should get a verified email")
+		}
+		// The guesser, who does not read the mailbox, still gets nothing:
+		// codes stay locked, even the right one.
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.VerifyCode(ctx, addr, "123456", email.SignIn); !errors.Is(err, katraca.ErrTooManyAttempts) && !errors.Is(err, katraca.ErrRejected) {
+			t.Fatalf("guess past the daily limit: want a refusal, got %v", err)
+		}
+	})
+
+	t.Run("daily limit gives a distinct error", func(t *testing.T) {
+		p, in, c := setup(t)
+		addr := address(t)
+		for i := 0; i < 5; i++ {
+			if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+				t.Fatal(err)
+			}
+			for j := 0; j < 6; j++ {
+				p.VerifyCode(ctx, addr, "000000", email.SignIn)
+			}
+			c.Advance(16 * time.Minute)
+		}
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn)
+		if !errors.Is(err, email.ErrDailyLimit) || !errors.Is(err, katraca.ErrTooManyAttempts) {
+			t.Fatalf("want ErrDailyLimit wrapping ErrTooManyAttempts, got %v", err)
 		}
 	})
 

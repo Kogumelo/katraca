@@ -11,7 +11,7 @@ A Go library that **proves who a person is**, shared by Kogumelo's apps
 (Kotonazo, Zebra de Chapéu and the ones to come).
 
 ```sh
-go get github.com/Kogumelo/katraca@v0.7.0
+go get github.com/Kogumelo/katraca@v0.8.0
 ```
 
 Code, comments and error strings are in English. Messages for the person
@@ -116,8 +116,15 @@ another.
   one.
 - Daily limit per address (30 attempts in 24 hours, adding up every code).
   Without it, the 18 guesses every 15 minutes would never end. Past the
-  limit, codes for that address are not valid until the window moves on;
-  the person can still sign in by link or another method.
+  limit, codes for that address are not valid until the window moves on
+  (`email.ErrDailyLimit`, which wraps `ErrTooManyAttempts`); the person can
+  still sign in by link or another method.
+- Link fallback (`Config.LinkFallback`, off by default, since v0.8.0).
+  Without it, whoever knows an address can spend its 30 guesses and lock
+  the owner out of codes for a day. With it, `SendCode` past the daily limit
+  sends a link instead (`Message.Fallback` is true): the owner gets in, the
+  guesser's odds stay the same. Your Mailer must write links, and your
+  Store must implement `email.AttemptCounter`.
 - The `Store` only sees the hash: `sha256` of the token; for the code, an
   HMAC-SHA256 of `id:code` with the app key. The key does not live in the
   database, and whoever reads the database cannot find the code by trying
@@ -352,7 +359,8 @@ top of the database and driver it already uses:
 - `email.Store`: `Issue`, `ConsumeLink`, `AttemptCode`, `Consume`. Each
   method is atomic, and that is what holds single use and the limit under
   concurrency. `AttemptCode` also returns the address's total attempts in
-  the last 24 hours, for the daily limit.
+  the last 24 hours, for the daily limit. For `LinkFallback`, also
+  `email.AttemptCounter` (`CodeAttempts`: the same total, without adding).
 - `pgkatraca.Store.Purge` deletes expired proofs. Run it once a day with a
   cutoff 24 hours ago or earlier, or the daily limit forgets attempts that
   still count.

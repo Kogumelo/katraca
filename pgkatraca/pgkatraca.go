@@ -37,8 +37,9 @@ type Store struct {
 }
 
 var (
-	_ email.Store    = (*Store)(nil)
-	_ password.Store = (*Store)(nil)
+	_ email.Store          = (*Store)(nil)
+	_ email.AttemptCounter = (*Store)(nil)
+	_ password.Store       = (*Store)(nil)
 )
 
 // CreateTables runs Schema. For those without migrations of their own.
@@ -129,14 +130,26 @@ func (s *Store) AttemptCode(ctx context.Context, address string, p email.Purpose
 	if err != nil {
 		return email.Issuance{}, 0, err
 	}
-	var inWindow int
-	if err := tx.QueryRow(ctx, `
-		SELECT coalesce(sum(attempts), 0) FROM katraca_proof
-		 WHERE kind = 'code' AND email = $1 AND created_at > $2`,
-		address, since).Scan(&inWindow); err != nil {
+	inWindow, err := codeAttempts(ctx, tx, address, since)
+	if err != nil {
 		return email.Issuance{}, 0, err
 	}
 	return e, inWindow, tx.Commit(ctx)
+}
+
+func (s *Store) CodeAttempts(ctx context.Context, address string, since time.Time) (int, error) {
+	return codeAttempts(ctx, s.DB, address, since)
+}
+
+func codeAttempts(ctx context.Context, db interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, address string, since time.Time) (int, error) {
+	var n int
+	err := db.QueryRow(ctx, `
+		SELECT coalesce(sum(attempts), 0) FROM katraca_proof
+		 WHERE kind = 'code' AND email = $1 AND created_at > $2`,
+		address, since).Scan(&n)
+	return n, err
 }
 
 func (s *Store) Consume(ctx context.Context, id string) (bool, error) {

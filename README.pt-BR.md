@@ -10,7 +10,7 @@ Biblioteca Go que **prova quem a pessoa é**, comum aos apps da Kogumelo
 (Kotonazo, Zebra de Chapéu e os que vierem).
 
 ```sh
-go get github.com/Kogumelo/katraca@v0.7.0
+go get github.com/Kogumelo/katraca@v0.8.0
 ```
 
 O código, os comentários e as mensagens de erro estão em inglês. As
@@ -113,8 +113,15 @@ não vale para outra.
   Passado o teto, nem o código certo vale. Um código novo derruba o anterior.
 - Teto diário por endereço (30 tentativas em 24 horas, somando todos os
   códigos). Sem ele, os 18 chutes a cada 15 minutos nunca acabariam. Passado
-  o teto, o código daquele endereço não vale até a janela andar; a pessoa
+  o teto, o código daquele endereço não vale até a janela andar
+  (`email.ErrDailyLimit`, que embrulha `ErrTooManyAttempts`); a pessoa
   ainda entra pelo link ou por outro método.
+- Link no lugar do código (`Config.LinkFallback`, desligado por padrão,
+  desde a v0.8.0). Sem ele, quem sabe o endereço gasta os 30 chutes e
+  tranca a dona fora do código por um dia. Com ele, o `SendCode` passado o
+  teto manda um link (`Message.Fallback` verdadeiro): a dona entra, e a
+  chance de quem chuta não muda. O Mailer precisa escrever links, e a
+  Store precisa implementar `email.AttemptCounter`.
 - A `Store` só vê o hash: `sha256` do token; no código, um HMAC-SHA256 de
   `id:código` com a chave do app. A chave não mora no banco, e quem lê o
   banco não acha o código testando o milhão de possibilidades.
@@ -342,7 +349,9 @@ banco e o driver que já usa:
 - `email.Store`: `Issue`, `ConsumeLink`, `AttemptCode`, `Consume`. Cada
   método é atômico, e é isso que sustenta o uso único e o limite sob
   concorrência. `AttemptCode` devolve também o total de tentativas do
-  endereço nas últimas 24 horas, para o teto diário.
+  endereço nas últimas 24 horas, para o teto diário. Para o
+  `LinkFallback`, também `email.AttemptCounter` (`CodeAttempts`: o mesmo
+  total, sem somar).
 - `pgkatraca.Store.Purge` apaga as provas vencidas. Rode uma vez por dia
   com um corte de 24 horas atrás ou mais, ou o teto diário esquece
   tentativas que ainda contam.
