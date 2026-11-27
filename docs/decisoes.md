@@ -640,3 +640,30 @@ alarme tira do próprio `ctx`, que o `Observe` recebe.
 **A versão é a `v0.9.0`:** só acrescenta API, e tudo fica desligado sem
 configuração. Ligar o teto e o gancho no Kotonazo e no Zebra é tarefa de
 cada app.
+
+## Os testes barram o merge, e o contrato confere as bordas (27/11/2026)
+
+**A porta:** o `katraca.toml` do Kommand ganhou `[code]`, com `verify` =
+`gofmt`, `go vet` e `go test -race` (~10 s a frio, 0,4 s com cache; teto de
+120 s). Sem `KATRACA_PG_URL`, os testes do `pgkatraca` pulam: no merge, o
+contrato do `Store` roda só contra o `email.Memory`. Não há `GOOS` extra:
+a biblioteca não tem arquivo por sistema. O CI do GitHub segue rodando com
+Postgres.
+
+**As bordas no contrato** (`emailtest.Contract`): os testes conferiam o
+lado de fora de cada limite (o 7º palpite falha, aos 15min01s expirou), não
+o de dentro. Trocar `>` por `>=` em qualquer teto, aceitar o link no segundo
+do prazo ou ignorar `MaxAttempts` e `CodeTTL` configurados passava verde.
+Quatro subtestes novos: o prazo vale até o último segundo; o 6º palpite e o
+30º do dia ainda entram; o 10º do teto global ainda entra; `CodeTTL` e
+`MaxAttempts` configurados valem. Cada uma das sete mutações ficou vermelha.
+
+**Defeito corrigido no próprio contrato:** contra o Postgres, os subtestes do
+teto global falhavam (5 de 5 com o banco reaproveitado). Cada um ia para um
+minuto *aleatório* séculos à frente, mas a soma global conta todo código
+criado depois do início da janela, sem fim: um subteste anterior que caiu
+num minuto mais adiante vazava para a soma do seguinte. Agora cada um vai
+para um minuto estritamente posterior ao de antes, na mesma rodada e entre
+rodadas no mesmo banco (`futureMinute`). Como o `emailtest` é API pública,
+quem roda o contrato contra o próprio `Store` também tropeçaria nisso: a
+correção entra antes da tag `v0.9.0`.

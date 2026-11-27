@@ -6,8 +6,8 @@ package emailtest
 import (
 	"context"
 	"errors"
-	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,6 +221,87 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 		_, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn)
 		if !errors.Is(err, katraca.ErrExpired) {
 			t.Fatalf("want ErrExpired, got %v", err)
+		}
+	})
+
+	// The deadline is exclusive: valid one second before it, expired on it.
+	t.Run("link and code are valid until the last second", func(t *testing.T) {
+		p, in, c := setup(t)
+		addr := address(t)
+		if err := p.SendLink(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		late := in.Last(t).Token
+		if err := p.SendLink(ctx, addr, email.Confirm); err != nil {
+			t.Fatal(err)
+		}
+		onTime := in.Last(t).Token
+		if err := p.SendCode(ctx, addr, email.Reset); err != nil {
+			t.Fatal(err)
+		}
+		code := in.Last(t).Code
+		c.Advance(15*time.Minute - time.Second)
+		if _, err := p.VerifyLink(ctx, onTime, email.Confirm); err != nil {
+			t.Fatalf("link one second before the deadline: %v", err)
+		}
+		if _, err := p.VerifyCode(ctx, addr, code, email.Reset); err != nil {
+			t.Fatalf("code one second before the deadline: %v", err)
+		}
+		c.Advance(time.Second)
+		if _, err := p.VerifyLink(ctx, late, email.SignIn); !errors.Is(err, katraca.ErrExpired) {
+			t.Fatalf("link on the deadline: want ErrExpired, got %v", err)
+		}
+	})
+
+	t.Run("the last attempt of each limit still gets in", func(t *testing.T) {
+		p, in, c := setup(t)
+		addr := address(t)
+		// Code limit: five wrong guesses, and the sixth, right, is valid.
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 5; i++ {
+			p.VerifyCode(ctx, addr, wrongFor(in.Last(t).Code), email.SignIn)
+		}
+		if _, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn); err != nil {
+			t.Fatalf("right code on the 6th attempt: %v", err)
+		}
+		// Daily limit: 23 more wrong guesses make 29 in the day, and the
+		// 30th, right, is valid.
+		for i := 0; i < 5; i++ {
+			c.Advance(16 * time.Minute)
+			if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+				t.Fatal(err)
+			}
+			for j := 0; j < 6 && 6+i*6+j < 29; j++ {
+				p.VerifyCode(ctx, addr, wrongFor(in.Last(t).Code), email.SignIn)
+			}
+		}
+		if _, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn); err != nil {
+			t.Fatalf("right code on the 30th attempt of the day: %v", err)
+		}
+	})
+
+	t.Run("configured deadline and attempts are honored", func(t *testing.T) {
+		p, in, c := setup(t, func(cfg *email.Config) {
+			cfg.CodeTTL = 2 * time.Minute
+			cfg.MaxAttempts = 2
+		})
+		addr := address(t)
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		p.VerifyCode(ctx, addr, wrongFor(in.Last(t).Code), email.SignIn)
+		p.VerifyCode(ctx, addr, wrongFor(in.Last(t).Code), email.SignIn)
+		if _, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn); !errors.Is(err, katraca.ErrTooManyAttempts) {
+			t.Fatalf("right code after MaxAttempts 2: want ErrTooManyAttempts, got %v", err)
+		}
+		if err := p.SendCode(ctx, addr, email.Confirm); err != nil {
+			t.Fatal(err)
+		}
+		c.Advance(2 * time.Minute)
+		if _, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.Confirm); !errors.Is(err, katraca.ErrExpired) {
+			t.Fatalf("code after CodeTTL 2 min: want ErrExpired, got %v", err)
 		}
 	})
 
@@ -450,15 +531,17 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 
 	// The global limit adds up every address, and a database Store may
 	// hold other subtests' (and other runs') codes. These subtests move
-	// the clock to a random minute centuries ahead and use a one-minute
-	// window, so the sum sees only their own attempts.
+	// the clock to a minute far ahead (see futureMinute) and use a
+	// one-minute window, so the sum sees only their own attempts.
 	global := func(t *testing.T, opts ...func(*email.Config)) (*email.Prover, *Inbox, *Clock) {
 		opts = append([]func(*email.Config){func(cfg *email.Config) {
 			cfg.GlobalLimit = 10
 			cfg.GlobalWindow = time.Minute
 		}}, opts...)
 		p, in, c := setup(t, opts...)
-		c.Advance(200*365*24*time.Hour + time.Duration(rand.Int64N(50*365*24*60))*time.Minute)
+		c.mu.Lock()
+		c.t = futureMinute()
+		c.mu.Unlock()
 		return p, in, c
 	}
 	// guess sends a code to a new address and spends n wrong guesses on it.
@@ -494,6 +577,22 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 		_, err := p.VerifyCode(ctx, addr, m.Code, email.SignIn)
 		if !errors.Is(err, email.ErrGlobalLimit) || !errors.Is(err, katraca.ErrTooManyAttempts) {
 			t.Fatalf("right code past the global limit: want ErrGlobalLimit wrapping ErrTooManyAttempts, got %v", err)
+		}
+	})
+
+	t.Run("the last attempt under the global limit still gets in", func(t *testing.T) {
+		p, in, _ := global(t)
+		// Three addresses, three guesses each: nine, and the tenth, right,
+		// is valid.
+		for i := 0; i < 3; i++ {
+			guess(t, p, in, address(t), 3)
+		}
+		addr := address(t)
+		if err := p.SendCode(ctx, addr, email.SignIn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.VerifyCode(ctx, addr, in.Last(t).Code, email.SignIn); err != nil {
+			t.Fatalf("right code on the 10th attempt of the global limit: %v", err)
 		}
 	})
 
@@ -580,4 +679,26 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 			t.Fatalf("%d messages went out; the limit is 3", n)
 		}
 	})
+}
+
+// wrongFor returns a six-digit code other than code.
+func wrongFor(code string) string {
+	if code == "000000" {
+		return "111111"
+	}
+	return "000000"
+}
+
+var futureMinutes atomic.Int64
+
+// futureMinute returns a minute centuries ahead, later than any it returned
+// before, in this run or in an earlier one against the same database. The
+// global sum counts every code created after the window starts, with no end:
+// an earlier subtest at a later minute would leak into it. In a run, each
+// call moves two minutes on; between runs, each real second moves an hour
+// on.
+func futureMinute() time.Time {
+	now := time.Now().Unix()
+	const ahead, since2026 = 200 * 365 * 24 * 3600, 1_767_225_600
+	return time.Unix(now+ahead+(now-since2026)*3600+futureMinutes.Add(1)*120, 0)
 }

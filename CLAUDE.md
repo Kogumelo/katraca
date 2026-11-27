@@ -41,6 +41,10 @@ KATRACA_PG_URL=postgres://postgres:x@localhost:55432/postgres go test -race ./..
 docker stop katraca-pg
 ```
 
+**A porta existe:** todo merge na `main` passa pelo `verify` do bloco `[code]`
+em `~/.kommand/projects/katraca.toml` (`gofmt`, `go vet` e `go test -race`, sem
+Postgres, ~10 s); merge vermelho é desfeito.
+
 ## Convenções
 
 - **Código em inglês:** identificadores, comentários, mensagens de erro,
