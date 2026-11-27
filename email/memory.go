@@ -64,6 +64,26 @@ func (m *Memory) ConsumeLink(_ context.Context, hash []byte, p Purpose) (Issuanc
 func (m *Memory) AttemptCode(_ context.Context, email string, p Purpose, since time.Time) (Issuance, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.attemptCode(email, p, since)
+}
+
+func (m *Memory) AttemptCodeGlobal(_ context.Context, email string, p Purpose, since, globalSince time.Time) (Issuance, int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, n, err := m.attemptCode(email, p, since)
+	if err != nil {
+		return e, n, 0, err
+	}
+	return e, n, m.codeAttempts("", globalSince), nil
+}
+
+func (m *Memory) GlobalCodeAttempts(_ context.Context, since time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.codeAttempts("", since), nil
+}
+
+func (m *Memory) attemptCode(email string, p Purpose, since time.Time) (Issuance, int, error) {
 	var found *memoryIssuance
 	for _, x := range m.issuances {
 		if x.Kind == Code && x.Email == email && x.Purpose == p && !x.used {
@@ -85,10 +105,12 @@ func (m *Memory) CodeAttempts(_ context.Context, email string, since time.Time) 
 	return m.codeAttempts(email, since), nil
 }
 
+// codeAttempts adds up the attempts of the codes for email, or for every
+// email if it is empty.
 func (m *Memory) codeAttempts(email string, since time.Time) int {
 	n := 0
 	for _, x := range m.issuances {
-		if x.Kind == Code && x.Email == email && x.Created.After(since) {
+		if x.Kind == Code && (email == "" || x.Email == email) && x.Created.After(since) {
 			n += x.Attempts
 		}
 	}

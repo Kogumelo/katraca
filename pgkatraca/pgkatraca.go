@@ -37,9 +37,10 @@ type Store struct {
 }
 
 var (
-	_ email.Store          = (*Store)(nil)
-	_ email.AttemptCounter = (*Store)(nil)
-	_ password.Store       = (*Store)(nil)
+	_ email.Store                = (*Store)(nil)
+	_ email.AttemptCounter       = (*Store)(nil)
+	_ email.GlobalAttemptCounter = (*Store)(nil)
+	_ password.Store             = (*Store)(nil)
 )
 
 // CreateTables runs Schema. For those without migrations of their own.
@@ -114,6 +115,54 @@ func (s *Store) AttemptCode(ctx context.Context, address string, p email.Purpose
 		return email.Issuance{}, 0, err
 	}
 	defer tx.Rollback(ctx)
+	e, inWindow, err := attemptCode(ctx, tx, address, p, since)
+	if err != nil {
+		return email.Issuance{}, 0, err
+	}
+	return e, inWindow, tx.Commit(ctx)
+}
+
+func (s *Store) AttemptCodeGlobal(ctx context.Context, address string, p email.Purpose, since, globalSince time.Time) (email.Issuance, int, int, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return email.Issuance{}, 0, 0, err
+	}
+	defer tx.Rollback(ctx)
+	e, inWindow, err := attemptCode(ctx, tx, address, p, since)
+	if err != nil {
+		return email.Issuance{}, 0, 0, err
+	}
+	// One lock for every address, taken only by whoever found a live code
+	// and always after the per-address one: adding and the global sum are
+	// not separated, and each total is seen by a single attempt.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('katraca_proof:global', 0))`); err != nil {
+		return email.Issuance{}, 0, 0, err
+	}
+	global, err := globalCodeAttempts(ctx, tx, globalSince)
+	if err != nil {
+		return email.Issuance{}, 0, 0, err
+	}
+	return e, inWindow, global, tx.Commit(ctx)
+}
+
+func (s *Store) GlobalCodeAttempts(ctx context.Context, since time.Time) (int, error) {
+	return globalCodeAttempts(ctx, s.DB, since)
+}
+
+func globalCodeAttempts(ctx context.Context, db querier, since time.Time) (int, error) {
+	var n int
+	err := db.QueryRow(ctx, `
+		SELECT coalesce(sum(attempts), 0) FROM katraca_proof
+		 WHERE kind = 'code' AND created_at > $1`,
+		since).Scan(&n)
+	return n, err
+}
+
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func attemptCode(ctx context.Context, tx pgx.Tx, address string, p email.Purpose, since time.Time) (email.Issuance, int, error) {
 	// The same lock as Issue: adding the attempt and counting the day's
 	// attempts are not separated, and two simultaneous attempts do not count
 	// one without the other.
@@ -131,19 +180,14 @@ func (s *Store) AttemptCode(ctx context.Context, address string, p email.Purpose
 		return email.Issuance{}, 0, err
 	}
 	inWindow, err := codeAttempts(ctx, tx, address, since)
-	if err != nil {
-		return email.Issuance{}, 0, err
-	}
-	return e, inWindow, tx.Commit(ctx)
+	return e, inWindow, err
 }
 
 func (s *Store) CodeAttempts(ctx context.Context, address string, since time.Time) (int, error) {
 	return codeAttempts(ctx, s.DB, address, since)
 }
 
-func codeAttempts(ctx context.Context, db interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, address string, since time.Time) (int, error) {
+func codeAttempts(ctx context.Context, db querier, address string, since time.Time) (int, error) {
 	var n int
 	err := db.QueryRow(ctx, `
 		SELECT coalesce(sum(attempts), 0) FROM katraca_proof

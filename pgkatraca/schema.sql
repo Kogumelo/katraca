@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS katraca_proof (
 CREATE UNIQUE INDEX IF NOT EXISTS katraca_proof_link ON katraca_proof (hash) WHERE kind = 'link';
 -- The per-address limit and the current code are found by the email.
 CREATE INDEX IF NOT EXISTS katraca_proof_email ON katraca_proof (email, created_at);
+-- The global attempt limit adds up the recent codes of every address.
+CREATE INDEX IF NOT EXISTS katraca_proof_code_created ON katraca_proof (created_at) INCLUDE (attempts) WHERE kind = 'code';
 
 -- Password hashes. In an app with a users table, the hash usually lives
 -- there; this table is for whoever has nowhere else, and to show what the

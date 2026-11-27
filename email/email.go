@@ -78,6 +78,10 @@ const DailyLimitWindow = 24 * time.Hour
 // katraca.ErrTooManyAttempts.
 var ErrDailyLimit = fmt.Errorf("email: daily code limit: %w", katraca.ErrTooManyAttempts)
 
+// ErrGlobalLimit is what VerifyCode returns past Config.GlobalLimit. It
+// wraps katraca.ErrTooManyAttempts.
+var ErrGlobalLimit = fmt.Errorf("email: global code limit: %w", katraca.ErrTooManyAttempts)
+
 // Store persists issuances. Each method is atomic: that is what makes single
 // use and the limits hold with two requests at the same time.
 type Store interface {
@@ -114,6 +118,49 @@ type AttemptCounter interface {
 	CodeAttempts(ctx context.Context, email string, since time.Time) (int, error)
 }
 
+// GlobalAttemptCounter is what Config.GlobalLimit needs from the Store,
+// besides Store itself.
+type GlobalAttemptCounter interface {
+	// AttemptCodeGlobal does what AttemptCode does, and also returns the
+	// total attempts, including this one, of the codes for every email
+	// created after globalSince. Adding and both counts are not separated:
+	// two calls never see the same global total.
+	AttemptCodeGlobal(ctx context.Context, email string, p Purpose, since, globalSince time.Time) (Issuance, int, int, error)
+
+	// GlobalCodeAttempts returns the total attempts of the codes for every
+	// email created after since: the same total that AttemptCodeGlobal
+	// returns, without adding one.
+	GlobalCodeAttempts(ctx context.Context, since time.Time) (int, error)
+}
+
+// EventType is what an Event reports.
+type EventType string
+
+const (
+	// DailyLimitReached: an address spent its last code attempt of
+	// Config.DailyLimit. The next ones are refused.
+	DailyLimitReached EventType = "daily_limit_reached"
+	// GlobalLimitReached: the attempts of all addresses reached
+	// Config.GlobalLimit. The next ones are refused, for every address.
+	GlobalLimitReached EventType = "global_limit_reached"
+	// FallbackLinkSent: SendCode sent a link in place of a code (see
+	// Config.LinkFallback).
+	FallbackLinkSent EventType = "fallback_link_sent"
+)
+
+// Event is what Config.Observe receives.
+type Event struct {
+	Type    EventType
+	Email   string // normalized; for GlobalLimitReached, the address of the attempt that reached it
+	Purpose Purpose
+	// Attempts counted when the event happened, and the Limit they
+	// reached: Config.GlobalLimit if Global, Config.DailyLimit if not.
+	Attempts int
+	Limit    int
+	Global   bool
+	At       time.Time
+}
+
 // Message is what the Mailer sends. Token is filled for Link, Code for
 // Code. The app builds the link URL (preferably with the token in the
 // fragment, "#", which never reaches any server) and the text.
@@ -125,8 +172,9 @@ type Message struct {
 	Code    string // six digits
 	Expires time.Time
 	// Fallback marks a link sent in place of a code, because the address
-	// is past Config.DailyLimit (see Config.LinkFallback). The text should
-	// say so: the person asked for a code.
+	// or all addresses are past Config.DailyLimit or Config.GlobalLimit
+	// (see Config.LinkFallback). The text should say so: the person asked
+	// for a code.
 	Fallback bool
 }
 
@@ -167,6 +215,23 @@ type Config struct {
 	// limit, so the owner gets in and the guesser's odds do not change. The
 	// Mailer must handle links, and the Store must implement AttemptCounter.
 	LinkFallback bool
+	// GlobalLimit of code attempts within GlobalWindow, adding up every
+	// address; 0, the default, turns it off. DailyLimit holds the guesses
+	// against one address; against thousands, each has its own 30, and
+	// only a sum sees the attack. Past the limit, not even the right code
+	// is valid, for anyone, until the window moves on: with LinkFallback,
+	// SendCode sends links meanwhile; without it, codes are locked for
+	// everyone during the attack. Set it a few times above the legitimate
+	// peak (the README suggests 120 per hour). The Store must implement
+	// GlobalAttemptCounter.
+	GlobalLimit  int
+	GlobalWindow time.Duration // 1 hour; at most DailyLimitWindow
+	// Observe, if set, is called when an address reaches DailyLimit, when
+	// GlobalLimit is reached and when a fallback link is sent, for the app
+	// to raise alarms and count. It runs synchronously, inside the
+	// request: do not block in it (hand the event to a channel or a
+	// queue). The library itself logs nothing and calls no one.
+	Observe func(ctx context.Context, e Event)
 	// Key of the app, required: 32 bytes or more from crypto/rand. It goes
 	// into the code hash, and without it whoever reads the database finds
 	// the live code by trying the million codes. It may be the same as the
@@ -195,6 +260,15 @@ func New(s Store, m Mailer, cfg Config) (*Prover, error) {
 	}
 	if _, ok := s.(AttemptCounter); cfg.LinkFallback && !ok {
 		return nil, errors.New("email: Config.LinkFallback needs a Store that implements AttemptCounter")
+	}
+	if _, ok := s.(GlobalAttemptCounter); cfg.GlobalLimit > 0 && !ok {
+		return nil, errors.New("email: Config.GlobalLimit needs a Store that implements GlobalAttemptCounter")
+	}
+	if cfg.GlobalWindow > DailyLimitWindow {
+		return nil, errors.New("email: Config.GlobalWindow is at most DailyLimitWindow")
+	}
+	if cfg.GlobalWindow <= 0 {
+		cfg.GlobalWindow = time.Hour
 	}
 	if cfg.LinkTTL <= 0 {
 		cfg.LinkTTL = 15 * time.Minute
@@ -233,7 +307,8 @@ func (p *Prover) SendLink(ctx context.Context, address string, purpose Purpose) 
 
 // SendCode issues a six-digit code and hands it to the Mailer. The previous
 // code for the same address and purpose stops being valid. With
-// Config.LinkFallback, past the daily limit it sends a link instead.
+// Config.LinkFallback, past the daily or the global limit it sends a link
+// instead.
 func (p *Prover) SendCode(ctx context.Context, address string, purpose Purpose) error {
 	return p.send(ctx, address, purpose, Code)
 }
@@ -248,13 +323,28 @@ func (p *Prover) send(ctx context.Context, address string, purpose Purpose, kind
 	}
 	now := p.cfg.Now()
 	m := Message{To: addr, Purpose: purpose}
+	var fallback Event
 	if kind == Code && p.cfg.LinkFallback {
-		// Past the daily limit not even the right code is valid; a link is.
-		n, err := p.store.(AttemptCounter).CodeAttempts(ctx, addr, now.Add(-DailyLimitWindow))
-		if err != nil {
-			return err
+		// Past a limit not even the right code is valid; a link is.
+		if p.cfg.GlobalLimit > 0 {
+			n, err := p.store.(GlobalAttemptCounter).GlobalCodeAttempts(ctx, now.Add(-p.cfg.GlobalWindow))
+			if err != nil {
+				return err
+			}
+			if n >= p.cfg.GlobalLimit {
+				fallback = Event{Attempts: n, Limit: p.cfg.GlobalLimit, Global: true}
+			}
 		}
-		if n >= p.cfg.DailyLimit {
+		if !fallback.Global {
+			n, err := p.store.(AttemptCounter).CodeAttempts(ctx, addr, now.Add(-DailyLimitWindow))
+			if err != nil {
+				return err
+			}
+			if n >= p.cfg.DailyLimit {
+				fallback = Event{Attempts: n, Limit: p.cfg.DailyLimit}
+			}
+		}
+		if fallback.Limit > 0 {
 			kind, m.Fallback = Link, true
 		}
 	}
@@ -276,7 +366,20 @@ func (p *Prover) send(ctx context.Context, address string, purpose Purpose, kind
 	if err := p.store.Issue(ctx, e, p.cfg.MaxPerWindow, now.Add(-p.cfg.Window)); err != nil {
 		return err
 	}
-	return p.mailer.Send(ctx, m)
+	if err := p.mailer.Send(ctx, m); err != nil {
+		return err
+	}
+	if m.Fallback {
+		fallback.Type, fallback.Email, fallback.Purpose, fallback.At = FallbackLinkSent, addr, purpose, now
+		p.observe(ctx, fallback)
+	}
+	return nil
+}
+
+func (p *Prover) observe(ctx context.Context, e Event) {
+	if p.cfg.Observe != nil {
+		p.cfg.Observe(ctx, e)
+	}
 }
 
 // VerifyLink consumes the token and returns the identity of the address. The
@@ -309,7 +412,7 @@ func (p *Prover) VerifyLink(ctx context.Context, token string, purpose Purpose) 
 
 // VerifyCode checks the code typed for the address. Each call uses up one
 // attempt, right or wrong; past the code's limit or the address's daily
-// limit, not even the right code is valid.
+// limit or the global limit, not even the right code is valid.
 func (p *Prover) VerifyCode(ctx context.Context, address, code string, purpose Purpose) (katraca.Identity, error) {
 	addr, err := katraca.NormalizeEmail(address)
 	if err != nil {
@@ -320,7 +423,13 @@ func (p *Prover) VerifyCode(ctx context.Context, address, code string, purpose P
 		return katraca.Identity{}, katraca.ErrRejected
 	}
 	now := p.cfg.Now()
-	e, today, err := p.store.AttemptCode(ctx, addr, purpose, now.Add(-DailyLimitWindow))
+	var e Issuance
+	var today, global int
+	if p.cfg.GlobalLimit > 0 {
+		e, today, global, err = p.store.(GlobalAttemptCounter).AttemptCodeGlobal(ctx, addr, purpose, now.Add(-DailyLimitWindow), now.Add(-p.cfg.GlobalWindow))
+	} else {
+		e, today, err = p.store.AttemptCode(ctx, addr, purpose, now.Add(-DailyLimitWindow))
+	}
 	if errors.Is(err, ErrNotFound) {
 		return katraca.Identity{}, katraca.ErrRejected
 	}
@@ -329,6 +438,17 @@ func (p *Prover) VerifyCode(ctx context.Context, address, code string, purpose P
 	}
 	if e.Purpose != purpose || e.Kind != Code || e.Email != addr {
 		return katraca.Identity{}, katraca.ErrRejected
+	}
+	// The totals go up one at a time, under the Store's lock: only one
+	// attempt sees each limit exactly.
+	if today == p.cfg.DailyLimit {
+		p.observe(ctx, Event{Type: DailyLimitReached, Email: addr, Purpose: purpose, Attempts: today, Limit: p.cfg.DailyLimit, At: now})
+	}
+	if p.cfg.GlobalLimit > 0 && global == p.cfg.GlobalLimit {
+		p.observe(ctx, Event{Type: GlobalLimitReached, Email: addr, Purpose: purpose, Attempts: global, Limit: p.cfg.GlobalLimit, Global: true, At: now})
+	}
+	if p.cfg.GlobalLimit > 0 && global > p.cfg.GlobalLimit {
+		return katraca.Identity{}, ErrGlobalLimit
 	}
 	if today > p.cfg.DailyLimit {
 		return katraca.Identity{}, ErrDailyLimit

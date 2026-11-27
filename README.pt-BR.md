@@ -10,7 +10,7 @@ Biblioteca Go que **prova quem a pessoa é**, comum aos apps da Kogumelo
 (Kotonazo, Zebra de Chapéu e os que vierem).
 
 ```sh
-go get github.com/Kogumelo/katraca@v0.8.0
+go get github.com/Kogumelo/katraca@v0.9.0
 ```
 
 O código, os comentários e as mensagens de erro estão em inglês. As
@@ -122,6 +122,22 @@ não vale para outra.
   teto manda um link (`Message.Fallback` verdadeiro): a dona entra, e a
   chance de quem chuta não muda. O Mailer precisa escrever links, e a
   Store precisa implementar `email.AttemptCounter`.
+- Teto global (`Config.GlobalLimit` por `Config.GlobalWindow`, desligado
+  por padrão, desde a v0.9.0). O teto diário segura o chute contra um
+  endereço; um robô contra 10.000 endereços ganha 30 em cada e invade umas
+  9 contas por mês. O teto global soma todos os endereços: passado ele, o
+  código é recusado para todos (`email.ErrGlobalLimit`, que embrulha
+  `ErrTooManyAttempts`). **Sugestão: 120 por hora**, ou umas vezes o pico
+  legítimo da sua hora mais cheia; no máximo 120 × 720 × 10⁻⁶ ≈ 0,09 conta
+  por mês. **Ligue o `LinkFallback` junto:** assim o `SendCode` manda link
+  enquanto o teto dura, e a dona entra; sem ele, o ataque tranca o código
+  de todo mundo. A Store precisa implementar `email.GlobalAttemptCounter`.
+- Gancho de observação (`Config.Observe`, desde a v0.9.0): chamado com um
+  `email.Event` quando um endereço atinge o teto diário, quando o teto
+  global é atingido e quando um link de reserva é mandado, uma vez cada,
+  com o e-mail normalizado. Ligue ali o alarme e as métricas. Ele roda
+  dentro da requisição: não bloqueie nele. A biblioteca não escreve log nem
+  chama ninguém.
 - A `Store` só vê o hash: `sha256` do token; no código, um HMAC-SHA256 de
   `id:código` com a chave do app. A chave não mora no banco, e quem lê o
   banco não acha o código testando o milhão de possibilidades.
@@ -351,7 +367,11 @@ banco e o driver que já usa:
   concorrência. `AttemptCode` devolve também o total de tentativas do
   endereço nas últimas 24 horas, para o teto diário. Para o
   `LinkFallback`, também `email.AttemptCounter` (`CodeAttempts`: o mesmo
-  total, sem somar).
+  total, sem somar). Para o `GlobalLimit`, também
+  `email.GlobalAttemptCounter` (`AttemptCodeGlobal`, que soma e conta todos
+  os endereços sob uma trava, e `GlobalCodeAttempts`). O schema do
+  `pgkatraca` tem um índice para essa soma (`katraca_proof_code_created`):
+  aplique o `CREATE INDEX IF NOT EXISTS` se copiou um schema antigo.
 - `pgkatraca.Store.Purge` apaga as provas vencidas. Rode uma vez por dia
   com um corte de 24 horas atrás ou mais, ou o teto diário esquece
   tentativas que ainda contam.
