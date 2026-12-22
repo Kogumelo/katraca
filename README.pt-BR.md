@@ -85,8 +85,8 @@ juntar, confira também:
   conta ou não, e na redefinição de senha mande a mensagem só se a conta
   existir, com a mesma resposta nos dois casos. `ErrTooManyRequests` vale
   para qualquer endereço e não revela nada.
-- **Compile com o Go em dia.** O `go.mod` pede o mínimo (1.25); o
-  `govulncheck` acha na biblioteca padrão do 1.25.0 falhas em `net/http`,
+- **Compile com o Go em dia.** O `go.mod` pede o mínimo (1.26); o
+  `govulncheck` acha nos patches antigos da biblioteca padrão falhas em `net/http`,
   `net/mail` e `crypto/tls` que a biblioteca chama. Use o último patch.
 
 ## Os métodos
@@ -403,7 +403,7 @@ três coisas:
 - `golang.org/x/crypto`.
 
 Nada de pgx, gin ou framework web. O `TestBoundary` reprova quem quebrar
-isso. O `go.mod` pede Go 1.25.
+isso. O `go.mod` pede Go 1.26.
 
 ## Testar
 

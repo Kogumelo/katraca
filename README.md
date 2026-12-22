@@ -87,8 +87,8 @@ check:
   way whether the account exists or not, and for password resets send the
   message only if the account exists, with the same answer in both cases.
   `ErrTooManyRequests` applies to any address and reveals nothing.
-- **Build with an up-to-date Go.** `go.mod` asks for the minimum (1.25);
-  `govulncheck` finds flaws in the 1.25.0 standard library in `net/http`,
+- **Build with an up-to-date Go.** `go.mod` asks for the minimum (1.26);
+  `govulncheck` finds flaws in older standard library patches in `net/http`,
   `net/mail` and `crypto/tls` that the library calls. Use the latest patch.
 
 ## The methods
@@ -413,7 +413,7 @@ three things:
 - `golang.org/x/crypto`.
 
 No pgx, gin or web framework. `TestBoundary` fails whoever breaks this.
-`go.mod` asks for Go 1.25.
+`go.mod` asks for Go 1.26.
 
 ## Testing
 

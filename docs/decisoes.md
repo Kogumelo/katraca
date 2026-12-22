@@ -668,17 +668,22 @@ rodadas no mesmo banco (`futureMinute`). Como o `emailtest` é API pública,
 quem roda o contrato contra o próprio `Store` também tropeçaria nisso: a
 correção entra antes da tag `v0.9.0`.
 
-## Go 1.27 no CI e o x/crypto sem subir a linha `go` (22/12/2026)
+## Go 1.26 como mínimo, e as dependências em dia (22/12/2026)
 
-**O CI testa nas duas pontas:** a mínima do `go.mod` (1.25.0, lida do
-arquivo) e a 1.27, que ainda recebe correções. A 1.25 sai de suporte com a
-1.27 lançada; a linha `go` não sobe por isso, porque obrigaria os apps.
+**A linha `go` subiu de 1.25.0 para 1.26.0,** a pedido do dono. O
+`govulncheck` acusava quatro falhas no `x/crypto` v0.53.0, todas em pacotes
+que a biblioteca não importa (`ssh` e `openpgp`; "affected by 0"). A
+v0.55.0 corrigia uma e ainda aceitava 1.25; as outras três (GO-2026-6354,
+GO-2026-6355, GO-2026-5932) só saem a partir da v0.56.0, que pede `go
+1.26.0`, assim como o `oauth2` v0.38.0. Não força ninguém: os dois clientes
+já pedem mais (Kotonazo `go 1.26.0`, Zebra `go 1.26.12`). Sem `toolchain`:
+numa biblioteca, ele não vale para quem importa e só confunde.
 
-**O `govulncheck` acusou quatro falhas no `x/crypto` v0.53.0,** todas em
-pacotes que a biblioteca não importa (`ssh` e `openpgp`): "affected by 0".
-Subiu para a v0.55.0, que corrige a GO-2026-6303 e ainda pede `go 1.25.0`.
-As outras três (GO-2026-6354, GO-2026-6355, GO-2026-5932) só têm correção a
-partir da v0.56.0, que pede `go 1.26.0`: subir lá forçaria os apps a subir
-junto. Fica para quando a mínima subir. O app que importar o katraca e
-quiser o `x/crypto` mais novo pode pedir no próprio `go.mod`; o Go escolhe a
-maior versão entre os dois.
+**Subiram:** `x/crypto` v0.62.0, `x/oauth2` v0.38.0, `pgx` v5.13.0 e as
+indiretas. O `govulncheck` não acha mais nada nos módulos.
+
+**O CI testa nas duas pontas:** a mínima do `go.mod` (lida do arquivo) e a
+1.27, que é a corrente. A 1.25 deixou de receber correções com a 1.27.
+
+**Versão:** mudar o mínimo de Go é mudança para quem importa: a próxima tag
+é a `v0.10.0`, não um patch.
