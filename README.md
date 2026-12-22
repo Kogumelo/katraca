@@ -403,6 +403,10 @@ func TestMyStore(t *testing.T) {
 }
 ```
 
+A `Store` without `email.AttemptCounter` or `email.GlobalAttemptCounter`
+passes too: the `LinkFallback` and `GlobalLimit` cases are skipped. If you
+turn those features on, check with `go test -v` that nothing was skipped.
+
 ## Dependencies
 
 The core (`katraca`, `email`, `password`, `provider`, `i18n`) imports only

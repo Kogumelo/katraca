@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +16,72 @@ import (
 	"github.com/Kogumelo/katraca/email/emailtest"
 )
 
-func TestMemory(t *testing.T) {
-	emailtest.Contract(t, func(*testing.T) email.Store { return email.NewMemory() })
+func TestMemoryContract(t *testing.T) {
+	skipped := contractSkips(t, func() email.Store { return email.NewMemory() })
+	if len(skipped) > 0 {
+		t.Errorf("Memory implements everything, no case should be skipped: %q", skipped)
+	}
+}
+
+// A Store without the optional interfaces passes the contract, and only the
+// cases that need the missing interface are skipped.
+func TestContractSkipsOptionalInterfaces(t *testing.T) {
+	const (
+		daily    = "daily limit does not lock the owner out"
+		locks    = "global limit locks codes across addresses"
+		last     = "the last attempt under the global limit still gets in"
+		fallback = "global limit does not lock the owner out"
+		observe  = "observe reports each limit once, with the normalized email"
+	)
+	// Embedding the interfaces hides Memory's other methods.
+	for _, c := range []struct {
+		name     string
+		newStore func() email.Store
+		want     []string
+	}{
+		{"only Store", func() email.Store {
+			return struct{ email.Store }{email.NewMemory()}
+		}, []string{daily, locks, last, fallback, observe}},
+		{"without GlobalAttemptCounter", func() email.Store {
+			m := email.NewMemory()
+			return struct {
+				email.Store
+				email.AttemptCounter
+			}{m, m}
+		}, []string{locks, last, fallback, observe}},
+		{"without AttemptCounter", func() email.Store {
+			m := email.NewMemory()
+			return struct {
+				email.Store
+				email.GlobalAttemptCounter
+			}{m, m}
+		}, []string{daily, fallback, observe}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var want []string
+			for _, w := range c.want {
+				want = append(want, t.Name()+"/"+strings.ReplaceAll(w, " ", "_"))
+			}
+			if got := contractSkips(t, c.newStore); !slices.Equal(got, want) {
+				t.Errorf("skipped cases:\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+}
+
+// contractSkips runs the contract and returns the names of the subtests it
+// skipped, in order.
+func contractSkips(t *testing.T, newStore func() email.Store) []string {
+	var skipped []string
+	emailtest.Contract(t, func(t *testing.T) email.Store {
+		t.Cleanup(func() {
+			if t.Skipped() {
+				skipped = append(skipped, t.Name())
+			}
+		})
+		return newStore()
+	})
+	return skipped
 }
 
 func TestInvalidAddress(t *testing.T) {

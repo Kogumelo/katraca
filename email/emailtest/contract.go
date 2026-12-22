@@ -59,6 +59,10 @@ func (in *Inbox) Last(t testing.TB) email.Message {
 
 // Contract runs the cases against new Stores, one per subtest. The store
 // may share the database between subtests: each one uses its own addresses.
+//
+// The cases of an optional feature are skipped, with a message, if the Store
+// does not implement its interface: email.AttemptCounter for LinkFallback,
+// email.GlobalAttemptCounter for GlobalLimit.
 func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 	ctx := context.Background()
 	setup := func(t *testing.T, opts ...func(*email.Config)) (*email.Prover, *Inbox, *Clock) {
@@ -71,7 +75,14 @@ func Contract(t *testing.T, newStore func(t *testing.T) email.Store) {
 		for _, o := range opts {
 			o(&cfg)
 		}
-		p, err := email.New(newStore(t), in, cfg)
+		s := newStore(t)
+		if _, ok := s.(email.AttemptCounter); cfg.LinkFallback && !ok {
+			t.Skip("Store does not implement email.AttemptCounter: LinkFallback cases skipped")
+		}
+		if _, ok := s.(email.GlobalAttemptCounter); cfg.GlobalLimit > 0 && !ok {
+			t.Skip("Store does not implement email.GlobalAttemptCounter: GlobalLimit cases skipped")
+		}
+		p, err := email.New(s, in, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

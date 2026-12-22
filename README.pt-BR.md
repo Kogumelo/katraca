@@ -393,6 +393,10 @@ func TestMyStore(t *testing.T) {
 }
 ```
 
+Uma `Store` sem `email.AttemptCounter` ou `email.GlobalAttemptCounter`
+também passa: os casos do `LinkFallback` e do `GlobalLimit` são pulados. Se
+você liga esses recursos, confira com `go test -v` que nada foi pulado.
+
 ## Dependências
 
 O núcleo (`katraca`, `email`, `password`, `provider`, `i18n`) importa só
