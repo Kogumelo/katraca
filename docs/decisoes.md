@@ -692,3 +692,31 @@ indiretas. O `govulncheck` não acha mais nada nos módulos.
 (o merge acima, sem nada depois na `main`). O CI da tag passou nas duas
 versões de Go e no `govulncheck`, e o `proxy.golang.org` já responde pela
 versão.
+
+## O contrato pula o que a `Store` não oferece, e a versão é a `v0.10.1` (22/12/2026)
+
+**O defeito:** a `v0.8.0` e a `v0.9.0` prometeram que `AttemptCounter` e
+`GlobalAttemptCounter` são interfaces à parte, e que uma `Store` de
+terceiros segue valendo sem elas. O `email.New` cumpre: só as exige com
+`LinkFallback` ou `GlobalLimit` ligados. O `emailtest.Contract` não cumpria:
+ligava os dois recursos em cinco subtestes, sem olhar a `Store`, e reprovava
+quem só tem a `email.Store`. Apareceu na ida do Zebra para a `v0.10.0`, que
+implementou as duas interfaces só para passar, com os recursos desligados.
+
+**A correção:** o preparo de cada subteste olha a configuração e a `Store`.
+Se o caso liga `LinkFallback` sem `AttemptCounter`, ou `GlobalLimit` sem
+`GlobalAttemptCounter`, ele pula e diz qual interface falta. Fica no
+preparo, e não em cada caso, para valer também para os casos futuros. As
+asserções não mudaram.
+
+**O preço:** quem liga o recurso e erra a assinatura de um método vê casos
+pulados, não vermelhos. O `email.New` ainda recusa essa `Store` quando o app
+sobe, e o README manda conferir com `go test -v`.
+
+**Os testes** conferem quais casos pulam: nenhum no `email.Memory` e no
+`pgkatraca`; os cinco numa `Store` mínima; e só os devidos quando falta uma
+das duas interfaces. O `TestMemory` virou `TestMemoryContract`, para o
+`go test -run Contract` pegar as duas implementações.
+
+**A versão é a `v0.10.1`:** correção, sem API nova. A tag ainda não foi
+publicada.

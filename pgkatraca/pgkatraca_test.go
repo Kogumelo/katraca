@@ -42,7 +42,14 @@ func store(t *testing.T) *pgkatraca.Store {
 
 func TestEmailProofContract(t *testing.T) {
 	s := store(t)
-	emailtest.Contract(t, func(*testing.T) email.Store { return s })
+	emailtest.Contract(t, func(t *testing.T) email.Store {
+		t.Cleanup(func() {
+			if t.Skipped() {
+				t.Error("pgkatraca implements everything, no case should be skipped")
+			}
+		})
+		return s
+	})
 }
 
 func TestPasswordInDB(t *testing.T) {
