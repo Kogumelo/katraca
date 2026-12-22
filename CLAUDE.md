@@ -23,8 +23,9 @@ cada um é missão do app, não daqui.
   pgx fica em `pgkatraca`. O `TestBoundary` reprova quem quebrar isso.
 - **`EmailVerified` nunca é inventado.** Ele vem do provedor ou da prova
   por e-mail. Adaptador que não sabe deixa falso.
-- **O `go.mod` pede Go 1.25**, o mesmo que os clientes pedem. Subir a
-  versão força os apps a subir junto.
+- **O `go.mod` pede Go 1.26**, que os clientes já pedem (Kotonazo 1.26.0,
+  Zebra 1.26.12). Subir a versão força os apps a subir junto: antes de
+  subir, confira o `go.mod` de cada um.
 - **Repositório público:** nada de segredo. Nos exemplos, as variáveis de
   ambiente vêm vazias.
 - **Versão publicada não muda.** Para corrigir, sai uma tag nova (`v0.1.1`);
