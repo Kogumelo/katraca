@@ -687,3 +687,8 @@ indiretas. O `govulncheck` não acha mais nada nos módulos.
 
 **Versão:** mudar o mínimo de Go é mudança para quem importa: a próxima tag
 é a `v0.10.0`, não um patch.
+
+**Publicada em 22/12/2026:** a tag anotada `v0.10.0` aponta para o `ca4592a`
+(o merge acima, sem nada depois na `main`). O CI da tag passou nas duas
+versões de Go e no `govulncheck`, e o `proxy.golang.org` já responde pela
+versão.
