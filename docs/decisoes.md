@@ -718,5 +718,9 @@ sobe, e o README manda conferir com `go test -v`.
 das duas interfaces. O `TestMemory` virou `TestMemoryContract`, para o
 `go test -run Contract` pegar as duas implementações.
 
-**A versão é a `v0.10.1`:** correção, sem API nova. A tag ainda não foi
-publicada.
+**A versão é a `v0.10.1`:** correção, sem API nova.
+
+**Publicada em 22/12/2026:** a tag anotada `v0.10.1` aponta para o `fa092e6`
+(o merge da correção, sem nada depois na `main`). O CI da tag passou nas duas
+versões de Go e no `govulncheck`, e o `proxy.golang.org` já responde pela
+versão.
