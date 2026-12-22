@@ -667,3 +667,18 @@ para um minuto estritamente posterior ao de antes, na mesma rodada e entre
 rodadas no mesmo banco (`futureMinute`). Como o `emailtest` é API pública,
 quem roda o contrato contra o próprio `Store` também tropeçaria nisso: a
 correção entra antes da tag `v0.9.0`.
+
+## Go 1.27 no CI e o x/crypto sem subir a linha `go` (22/12/2026)
+
+**O CI testa nas duas pontas:** a mínima do `go.mod` (1.25.0, lida do
+arquivo) e a 1.27, que ainda recebe correções. A 1.25 sai de suporte com a
+1.27 lançada; a linha `go` não sobe por isso, porque obrigaria os apps.
+
+**O `govulncheck` acusou quatro falhas no `x/crypto` v0.53.0,** todas em
+pacotes que a biblioteca não importa (`ssh` e `openpgp`): "affected by 0".
+Subiu para a v0.55.0, que corrige a GO-2026-6303 e ainda pede `go 1.25.0`.
+As outras três (GO-2026-6354, GO-2026-6355, GO-2026-5932) só têm correção a
+partir da v0.56.0, que pede `go 1.26.0`: subir lá forçaria os apps a subir
+junto. Fica para quando a mínima subir. O app que importar o katraca e
+quiser o `x/crypto` mais novo pode pedir no próprio `go.mod`; o Go escolhe a
+maior versão entre os dois.
